@@ -70,7 +70,7 @@ public static class ConnectionHandler
         GetRealPingTime(webProxy, AppManager.Instance.Config.SpeedTestItem.SpeedPingTestUrl, cancellationToken);
 
     internal static async Task<int> GetRealPingTime(IWebProxy? webProxy, string url, CancellationToken cancellationToken,
-        bool requireSuccess = false)
+        bool requireSuccess = false, Action<string>? trace = null)
     {
         var responseTime = -1;
         try
@@ -92,6 +92,7 @@ public static class ConnectionHandler
             {
                 var timer = Stopwatch.StartNew();
                 using var response = await client.GetAsync(url, linkedToken).ConfigureAwait(false);
+                trace?.Invoke($"attempt={i + 1} http={(int)response.StatusCode}");
                 if (requireSuccess)
                 {
                     response.EnsureSuccessStatusCode();
@@ -105,6 +106,15 @@ public static class ConnectionHandler
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            trace?.Invoke("result=timeout");
+        }
+        catch (HttpRequestException error)
+        {
+            var status = error.StatusCode is { } code ? ((int)code).ToString() : "none";
+            trace?.Invoke($"result={error.HttpRequestError} http={status}");
         }
         catch
         {

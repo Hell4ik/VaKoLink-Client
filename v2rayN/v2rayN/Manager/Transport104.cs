@@ -98,9 +98,19 @@ internal static class Transport104
                 .Select(check => new InterfaceSnapshot($"startup-{check.Snapshot}", check.ElapsedMs, check.InterfaceReports!)).ToList();
             if (state.CleanupChecks?.LastOrDefault()?.InterfaceReports is { Count: > 0 } after)
                 interfaces.Add(new("cleanup", null, after));
+            var teredo = (state.StartupIsolation ?? []).Select(check => new
+            {
+                check.Snapshot,
+                check.Passed,
+                check.FailureCode,
+                Accepted = check.TeredoTransitions?.Select(transition => new { transition.InterfaceIndex, transition.ReasonCode }),
+                Rejected = check.TeredoRejections
+            }).ToArray();
             var evidence = new TransportEvidence(null, null, Probe(state.StartupProxyProbe), steps, changes,
                 state.VoiceUdpVerified, applicationCount,
-                interfaces.Count == 0 ? null : JsonSerializer.SerializeToElement(interfaces));
+                interfaces.Count == 0 ? null : JsonSerializer.SerializeToElement(interfaces),
+                teredo.Length == 0 ? null : JsonSerializer.SerializeToElement(teredo),
+                state.CleanupAssessment?.Blockers, (state.Native as ProxyTunEvidence)?.PreviousJournalPending);
             return new TransportState(state.Running, canRelease, state.Cleanup, state.Failure, evidence);
         }
 

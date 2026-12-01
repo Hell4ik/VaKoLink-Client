@@ -7,6 +7,7 @@ namespace VakoLink.AntiDpi.Windows;
 public sealed record TeredoTransition(int InterfaceIndex, string IdentitySha256, string ReasonCode,
     int RemovedIpInterfaceRows, int RemovedDnsRows, int RemovedAddressRows, int RemovedRouteRows,
     bool RestorationRequired = false);
+public sealed record TeredoRejection(int InterfaceIndex, string ReasonCode, IReadOnlyList<string> Fields);
 
 /// <summary>Native-identity-proven automatic Teredo lifecycle, never arbitrary non-hardware drift. No Windows mutations.</summary>
 public static class TeredoTransitionPolicy
@@ -33,18 +34,38 @@ public static class TeredoTransitionPolicy
         && (string?)route["DestinationPrefix"] == "::/0" && (string?)route["NextHop"] == "::"
         && (int?)route["RouteMetric"] == 256;
 
-    public static IReadOnlyList<TeredoTransition> Recognize(JsonObject before, JsonObject during, int own)
+    public static IReadOnlyList<TeredoTransition> Recognize(JsonObject before, JsonObject during, int own,
+        ICollection<TeredoRejection>? rejections = null)
     {
         var result = new List<TeredoTransition>();
         foreach (var adapter in (before["Adapters"] as JsonArray ?? []).OfType<JsonObject>())
         {
             int index = (int?)adapter["InterfaceIndex"] ?? -1;
             if (index <= 0 || index == own || index == (int?)before["Physical"]?["Index"] || index == (int?)during["Physical"]?["Index"]
-                || Identity(before, index) is not { } b || Identity(during, index) is not { } d || !SameIdentity(b, d)) continue;
-            var oldAdapters = Rows(before, "Adapters", index); var newAdapters = Rows(during, "Adapters", index);
-            if (ProxyNetworkIsolation.Equivalent(b, d) && AddressRotation(before, during, index))
+                || Identity(before, index) is not { } b) continue;
+            var rotationObserved = !SameRows(Rows(before, "Addresses", index), Rows(during, "Addresses", index))
+                || !SameRows(Rows(before, "Routes", index), Rows(during, "Routes", index));
+            var hasDefault = Rows(before, "Routes", index).Any(IsTeredoDefault);
+            if (Identity(during, index) is not { } d || !SameIdentity(b, d))
             {
-                result.Add(new(index, AionTunPlan.Hash((string)b["Guid"]!), "VERIFIED_TEREDO_ADDRESS_ROTATION", 0, 0, 0, 0));
+                if (rotationObserved || hasDefault)
+                {
+                    var nativeRows = Rows(during, "NativeInterfaces", index);
+                    var fields = NativeDifferences(b, nativeRows.Length == 1 ? nativeRows[0] : null);
+                    rejections?.Add(new(index, hasDefault ? "TEREDO_DEFAULT_IDENTITY_UNCONFIRMED" : "TEREDO_IDENTITY_UNCONFIRMED", fields));
+                }
+                continue;
+            }
+            var oldAdapters = Rows(before, "Adapters", index); var newAdapters = Rows(during, "Adapters", index);
+            if (rotationObserved && hasDefault)
+            {
+                var nativeFields = NativeDifferences(b, d);
+                var rejection = nativeFields.Count == 0 ? AddressRotationRejection(before, during, index)
+                    : new TeredoRejection(index, "TEREDO_NATIVE_ROW_CHANGED", nativeFields);
+                if (rejection is null)
+                    result.Add(new(index, AionTunPlan.Hash((string)b["Guid"]!), "VERIFIED_TEREDO_ADDRESS_ROTATION", 0, 0, 0, 0));
+                else
+                    rejections?.Add(rejection);
                 continue;
             }
             if (oldAdapters.Length != 1 || newAdapters.Length != 1 || (bool?)adapter["HardwareInterface"] != false
@@ -69,23 +90,38 @@ public static class TeredoTransitionPolicy
         return result;
     }
 
-    private static bool AddressRotation(JsonObject before, JsonObject after, int index)
+    private static IReadOnlyList<string> NativeDifferences(JsonObject before, JsonObject? after)
+    {
+        if (after is null) return ["NativeInterfaces.Rows"];
+        string[] fields = ["InterfaceIndex", "Guid", "Type", "TunnelType", "Hardware", "AdminStatus", "OperStatus", "Mtu"];
+        var changed = fields.Where(field => !ProxyNetworkIsolation.Equivalent(before[field], after[field])).ToList();
+        if (before.Count != fields.Length || after.Count != fields.Length) changed.Add("NativeInterfaces.Schema");
+        return changed;
+    }
+
+    private static TeredoRejection? AddressRotationRejection(JsonObject before, JsonObject after, int index)
     {
         // Only the automatic addresses and their own host routes may change. In particular, keep
         // the original default route in the comparison, along with every other route and DNS row.
-        if (!new[] { "Adapters", "Interfaces", "DNS" }.All(key => SameRows(Rows(before, key, index), Rows(after, key, index))))
-            return false;
+        var changed = new[] { "Adapters", "Interfaces" }
+            .Where(key => !SameRows(Rows(before, key, index), Rows(after, key, index))).ToList();
+        if (!ProxyNetworkIsolation.EquivalentDnsServers(AsArray(Rows(before, "DNS", index)), AsArray(Rows(after, "DNS", index))))
+            changed.Add("DNS.ServerAddresses");
+        if (changed.Count > 0) return new(index, "TEREDO_EXTERNAL_ROWS_CHANGED", changed);
         var oldAddresses = Rows(before, "Addresses", index);
         var newAddresses = Rows(after, "Addresses", index);
         if (!AutomaticAddressPair(oldAddresses) || !AutomaticAddressPair(newAddresses) || SameRows(oldAddresses, newAddresses))
-            return false;
+            return new(index, "TEREDO_ADDRESS_ROTATION_UNCONFIRMED", ["Addresses.IPAddress", "Addresses.PrefixOrigin", "Addresses.PrefixLength"]);
         var oldRoutes = Rows(before, "Routes", index);
         var newRoutes = Rows(after, "Routes", index);
         var oldHosts = AddressHostRoutes(oldAddresses, oldRoutes);
         var newHosts = AddressHostRoutes(newAddresses, newRoutes);
-        return oldRoutes.Count(IsTeredoDefault) == 1 && newRoutes.Count(IsTeredoDefault) == 1
-            && oldHosts is not null && newHosts is not null
-            && SameRows(oldRoutes.Except(oldHosts), newRoutes.Except(newHosts));
+        if (oldRoutes.Count(IsTeredoDefault) != 1 || newRoutes.Count(IsTeredoDefault) != 1)
+            return new(index, "TEREDO_DEFAULT_ROUTE_CHANGED", ["Routes.Default"]);
+        if (oldHosts is null || newHosts is null)
+            return new(index, "TEREDO_ADDRESS_HOST_ROUTE_UNCONFIRMED", ["Routes.Host"]);
+        return SameRows(oldRoutes.Except(oldHosts), newRoutes.Except(newHosts)) ? null
+            : new(index, "TEREDO_OTHER_ROUTES_CHANGED", ["Routes"]);
     }
 
     private static bool AutomaticAddressPair(JsonObject[] addresses) => addresses.Length == 2
@@ -99,7 +135,7 @@ public static class TeredoTransitionPolicy
             var ip = IPAddress.Parse((string)address["IPAddress"]!);
             var matches = routes.Where(route => OnLinkRoute(route)
                 && (string?)route["DestinationPrefix"] is { } prefix && prefix.EndsWith("/128", StringComparison.Ordinal)
-                && IPAddress.Parse(prefix[..^4]).Equals(ip)).ToArray();
+                && IPAddress.TryParse(prefix[..^4], out var routeAddress) && routeAddress.Equals(ip)).ToArray();
             if (matches.Length != 1) return null;
             hosts.Add(matches[0]);
         }
@@ -107,8 +143,10 @@ public static class TeredoTransitionPolicy
     }
 
     private static bool SameRows(IEnumerable<JsonObject> before, IEnumerable<JsonObject> after) =>
-        ProxyNetworkIsolation.Equivalent(new JsonArray(before.Select(row => row.DeepClone()).ToArray()),
-            new JsonArray(after.Select(row => row.DeepClone()).ToArray()));
+        ProxyNetworkIsolation.Equivalent(AsArray(before), AsArray(after));
+
+    private static JsonArray AsArray(IEnumerable<JsonObject> rows) =>
+        new(rows.Select(row => row.DeepClone()).ToArray());
     private static bool AutomaticState(JsonObject before, int index)
     {
             var interfaces = Rows(before, "Interfaces", index);

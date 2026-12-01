@@ -10,7 +10,8 @@ internal sealed record TransportNetworkChange(string Phase, string Category, int
 internal sealed record TransportProbeResult(bool Socks5, bool Tcp, bool Udp, long Milliseconds);
 internal sealed record TransportEvidence(bool? GameAvailable, bool? VoiceAvailable, TransportProbeResult? Probe,
     IReadOnlyList<TransportStep> Steps, IReadOnlyList<TransportNetworkChange> NetworkChanges, bool? VoiceUdpVerified = null,
-    int? SelectedApplications = null, JsonElement? NetworkInterfaces = null);
+    int? SelectedApplications = null, JsonElement? NetworkInterfaces = null,
+    JsonElement? TeredoChecks = null, IReadOnlyList<string>? CleanupBlockers = null, bool? PreviousJournalPending = null);
 internal sealed record TransportCause(string Code, string Stage, string Message, string? ExceptionType, string? HResult,
     IReadOnlyList<TransportCause> Causes);
 internal sealed record TransportIncident(string Id, DateTimeOffset RecordedAt, string Version, string Windows, string Vpn,
@@ -43,7 +44,15 @@ internal static class TransportIncidents
             { } value when value.StartsWith("TUN_IPV6_GUARD_", StringComparison.Ordinal) => value,
             "TUN_NON_TUN_ADAPTER_CHANGED" or "TUN_NON_TUN_ROUTE_CHANGED" or "TUN_NON_TUN_DNS_CHANGED" or
                 "TUN_NON_TUN_INTERFACE_CHANGED" or "TUN_BASELINE_NOT_SETTLED" or "TUN_SYSTEM_PROXY_CHANGED" or
-                "TUN_FIREWALL_PROFILES_CHANGED" or "TUN_LOCAL_PROXY_ROUTE_NOT_EXCLUDED" => code,
+                "TUN_FIREWALL_PROFILES_CHANGED" or "TUN_LOCAL_PROXY_ROUTE_NOT_EXCLUDED" or
+                "TUN_TEREDO_DEFAULT_IDENTITY_UNCONFIRMED" or "TUN_JOURNAL_OWNERSHIP_CHANGED" or
+                "PROXY_LISTENER_GONE" or "PROXY_OWNER_CHANGED" or "PROXY_CONFIGURATION_CHANGED" => code,
+            "TUN_OWN_ADAPTER_REMAINS" or "TUN_OWN_ADDRESS_REMAINS" or "TUN_OWN_RANGE_ROUTE_REMAINS" or
+                "TUN_OWN_NEXT_HOP_REMAINS" or "TUN_OWN_GUID_REMAINS" or "TUN_OWN_ROUTE_SIGNATURE_REMAINS" or
+                "TUN_OWN_INDEX_REMAINS_ADAPTERS" or "TUN_OWN_INDEX_REMAINS_ROUTES" or "TUN_OWN_INDEX_REMAINS_ADDRESSES" or
+                "TUN_OWN_INDEX_REMAINS_INTERFACES" or "TUN_OWN_INDEX_REMAINS_DNS" or "TUN_OWN_INDEX_NOT_NEW_AT_START" or
+                "TUN_OWNERSHIP_NOT_PROVEN" or "TUN_RECOVERY_MUTATION_SCOPE_UNVERIFIED" or "TUN_RECOVERY_JOURNAL_INVALID" or
+                "TUN_RECOVERY_JOURNAL_CHANGED" or "TUN_RECOVERY_CORE_STILL_PRESENT" => code,
             "PROXY_AUTH_REQUIRED" or "PROXY_NOT_FOUND" or "PROXY_NOT_READY" or "PROXY_LOCAL_SOCKET_UNAVAILABLE" or
                 "PROXY_UPSTREAM_UNRESPONSIVE" or "PROXY_TCP_RESPONSE_TIMEOUT" or "PROXY_UDP_RESPONSE_TIMEOUT" or
                 "PROXY_UDP_ASSOCIATE_REJECTED" or "PROXY_UDP_RESPONSE_INVALID" => code,
@@ -62,7 +71,8 @@ internal static class TransportIncidents
                     "SELECTED_APPLICATION_UNTRUSTED" or "SELECTED_APPLICATION_CHANGED" => "Проверка приложений",
                 "EXTERNAL_ADDRESS_CHANGED" => "Изоляция сети",
                 _ when safe.StartsWith("TUN_IPV6_GUARD_", StringComparison.Ordinal) => "Изоляция IPv6",
-                _ when safe.StartsWith("TUN_NON_TUN_", StringComparison.Ordinal) || safe == "TUN_LOCAL_PROXY_ROUTE_NOT_EXCLUDED" => "Изоляция сети",
+                _ when safe.StartsWith("TUN_NON_TUN_", StringComparison.Ordinal) ||
+                    safe is "TUN_LOCAL_PROXY_ROUTE_NOT_EXCLUDED" or "TUN_TEREDO_DEFAULT_IDENTITY_UNCONFIRMED" => "Изоляция сети",
                 _ when safe.Contains("UDP", StringComparison.Ordinal) => "Проверка UDP",
                 "PROXY_TCP_RESPONSE_TIMEOUT" => "Проверка TCP",
                 _ when safe.StartsWith("PROXY_", StringComparison.Ordinal) => "Проверка SOCKS5",

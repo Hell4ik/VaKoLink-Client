@@ -455,8 +455,16 @@ public sealed class VaKoLinkConnection(Config config, bool launchedAtLogon = fal
         // The shipped routing presets send this public HTTPS endpoint through the selected outbound.
         _diagnosticStage = "Проверка связи с нодой";
         var webProxy = new WebProxy($"socks5://{Global.Loopback}:{port}");
+        Action<string>? trace = null;
+        if (useTun)
+        {
+            var probeId = Guid.NewGuid().ToString("N")[..8];
+            trace = message => Logging.SaveLog($"VaKoLink TUN HTTPS {probeId}: {message}");
+            trace("core=running tun=ready proxy=loopback-listening");
+        }
         var responseTime = await ConnectionHandler.GetRealPingTime(webProxy, Global.SpeedPingTestUrls[0],
-            CancellationToken.None, requireSuccess: true);
+            CancellationToken.None, requireSuccess: true, trace: trace);
+        trace?.Invoke(responseTime < 0 ? "outcome=failed" : "outcome=passed");
         if (responseTime < 0)
         {
             throw new IOException("Выбранная нода не ответила на проверочный HTTPS-запрос.");

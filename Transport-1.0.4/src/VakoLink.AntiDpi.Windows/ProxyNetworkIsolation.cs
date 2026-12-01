@@ -9,7 +9,8 @@ public sealed record NetworkIsolationPredicate(string Id, bool Passed, string Re
     IReadOnlyList<NetworkFieldDifference> Differences, bool DifferencesTruncated = false);
 public sealed record NetworkIsolationCheck(int Snapshot, long ElapsedMs, bool Passed, string? FailureCode,
     IReadOnlyList<NetworkIsolationPredicate> Predicates, IReadOnlyList<NetworkInterfaceContext>? InterfaceContexts = null,
-    IReadOnlyList<TeredoTransition>? TeredoTransitions = null, IReadOnlyList<NetworkInterfaceReport>? InterfaceReports = null);
+    IReadOnlyList<TeredoTransition>? TeredoTransitions = null, IReadOnlyList<NetworkInterfaceReport>? InterfaceReports = null,
+    IReadOnlyList<TeredoRejection>? TeredoRejections = null);
 public sealed record NetworkInterfaceContext(int InterfaceIndex, string Snapshot, bool AdapterPresent, bool? Hardware,
     string? AdapterIdentitySha256, string? Status, int IpInterfaceRows, int DnsRows, int AddressRows, int RouteRows, bool SelectedPhysical,
     bool NativeIdentityAvailable = false, int? NativeType = null, int? NativeTunnelType = null, string? NativeIdentitySha256 = null);
@@ -49,7 +50,8 @@ public static class ProxyNetworkIsolation
     public static NetworkIsolationCheck Evaluate(JsonObject baseline, JsonObject active, int own, string proxyHost, int snapshot, long elapsedMs)
     {
         var predicates = new List<NetworkIsolationPredicate>();
-        var teredo = TeredoTransitionPolicy.Recognize(baseline, active, own);
+        var rejections = new List<TeredoRejection>();
+        var teredo = TeredoTransitionPolicy.Recognize(baseline, active, own, rejections);
         bool newIndex = new[] { "Adapters", "Routes", "Addresses", "Interfaces", "DNS" }
             .All(k => !baseline[k]!.AsArray().Any(n => (int?)n?["InterfaceIndex"] == own));
         predicates.Add(new("OWN_INTERFACE_INDEX_NEW", newIndex, newIndex ? "PASSED" : "INTERFACE_INDEX_ALREADY_PRESENT", []));
@@ -57,6 +59,8 @@ public static class ProxyNetworkIsolation
             && ProxyTunSession.PrefixMatches(proxyHost, (string?)n?["DestinationPrefix"]));
         predicates.Add(new("LOCAL_PROXY_ROUTE_EXCLUDED", loopbackExcluded, loopbackExcluded ? "PASSED" : "PROXY_ADDRESS_COVERED_BY_TUN_ROUTE", []));
         predicates.AddRange(EvaluateNonOwned(baseline, active, own, teredo));
+        if (rejections.Any(rejection => rejection.ReasonCode == "TEREDO_DEFAULT_IDENTITY_UNCONFIRMED"))
+            predicates.Add(new("TEREDO_DEFAULT_IDENTITY_CONFIRMED", false, "TEREDO_DEFAULT_IDENTITY_UNCONFIRMED", []));
         string? failure = predicates.FirstOrDefault(p => !p.Passed)?.Id switch
         {
             null => null,
@@ -67,14 +71,16 @@ public static class ProxyNetworkIsolation
             "NON_TUN_ADAPTERS_UNCHANGED" => "TUN_NON_TUN_ADAPTER_CHANGED",
             "NON_TUN_ADDRESSES_UNCHANGED" => "TUN_NON_TUN_ADDRESS_CHANGED",
             "NON_TUN_ROUTES_UNCHANGED" => "TUN_NON_TUN_ROUTE_CHANGED",
+            "TEREDO_DEFAULT_IDENTITY_CONFIRMED" => "TUN_TEREDO_DEFAULT_IDENTITY_UNCONFIRMED",
             "SYSTEM_PROXY_UNCHANGED" => "TUN_SYSTEM_PROXY_CHANGED",
             "FIREWALL_PROFILES_UNCHANGED" => "TUN_FIREWALL_PROFILES_CHANGED",
             _ => "TUN_ROUTING_DNS_ISOLATION_FAILED"
         };
-        var indexes = NetworkInterfaceReports.AffectedIndexes(predicates.SelectMany(p => p.Differences));
+        var indexes = NetworkInterfaceReports.AffectedIndexes(predicates.SelectMany(p => p.Differences))
+            .Concat(rejections.Select(r => r.InterfaceIndex)).Distinct();
         var contexts = indexes.SelectMany(index => new[] { Context(baseline, index, "Before"), Context(active, index, "During") }).ToArray();
         var reports = NetworkInterfaceReports.Build(baseline, active, indexes);
-        return new(snapshot, elapsedMs, failure is null, failure, predicates, contexts, teredo, reports);
+        return new(snapshot, elapsedMs, failure is null, failure, predicates, contexts, teredo, reports, rejections);
     }
 
     // One authoritative startup audit, also used by cleanup/recovery. Cleanup ownership is a separate question.
@@ -98,7 +104,8 @@ public static class ProxyNetworkIsolation
                 ? Equivalent(TeredoTransitionPolicy.Excluding(before, own, applicableTeredo), TeredoTransitionPolicy.Excluding(after, own, applicableTeredo)) : rawEqual;
             var changes = rawEqual ? [] : Differences(before, after);
             predicates.Add(new(id, passed, rawEqual ? "PASSED" : !passed ? "SNAPSHOT_CONTENT_CHANGED" : category == "DNS"
-                ? "EMPTY_DNS_PLACEHOLDER_ROWS_CHANGED" : "VERIFIED_TEREDO_AUTOMATIC_LIFECYCLE",
+                ? "EMPTY_DNS_PLACEHOLDER_ROWS_CHANGED" : applicableTeredo.Any(t => t.ReasonCode == "VERIFIED_TEREDO_ADDRESS_ROTATION")
+                    ? "VERIFIED_TEREDO_ADDRESS_ROTATION" : "VERIFIED_TEREDO_AUTOMATIC_LIFECYCLE",
                 changes.Take(MaximumDifferences).ToArray(), changes.Count > MaximumDifferences));
         }
         return predicates;
@@ -111,7 +118,8 @@ public static class ProxyNetworkIsolation
 
     public static bool CanRecheck(NetworkIsolationCheck check) => !check.Passed && check.Snapshot < MaximumStartupSnapshots
         && check.Predicates.Where(p => !p.Passed).All(p => p.Id is "NON_TUN_DNS_UNCHANGED" or "NON_TUN_IP_INTERFACES_UNCHANGED"
-            or "NON_TUN_ADAPTERS_UNCHANGED" or "NON_TUN_ADDRESSES_UNCHANGED" or "NON_TUN_ROUTES_UNCHANGED");
+            or "NON_TUN_ADAPTERS_UNCHANGED" or "NON_TUN_ADDRESSES_UNCHANGED" or "NON_TUN_ROUTES_UNCHANGED"
+            or "TEREDO_DEFAULT_IDENTITY_CONFIRMED");
 
     public static IReadOnlyList<NetworkCategoryDifference> DescribeChanges(JsonObject before, JsonObject after)
         => new[] { "Adapters", "Routes", "Addresses", "Interfaces", "DNS", "Firewall", "Proxy" }.Select(key =>
