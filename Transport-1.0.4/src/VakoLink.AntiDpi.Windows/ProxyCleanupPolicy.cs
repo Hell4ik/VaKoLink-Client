@@ -14,7 +14,8 @@ public sealed record ProxyCleanupAssessment(bool OwnFootprintAbsent, bool StartI
 public static class ProxyCleanupPolicy
 {
     private static readonly string[] InterfaceKeys = ["Adapters", "Routes", "Addresses", "Interfaces", "DNS"];
-    public static ProxyCleanupAssessment Assess(JsonObject baseline, JsonObject? during, JsonObject current, JsonObject config)
+    public static ProxyCleanupAssessment Assess(JsonObject baseline, JsonObject? during, JsonObject current,
+        JsonObject config, bool selectedAppIpv6ProtectedAtStartup = false)
     {
         var blockers = new List<string>(); var compare = ProxyTunSession.Compare(baseline, current);
         var changed = compare.Where(kv => !kv.Value).Select(kv => kv.Key).ToArray();
@@ -54,7 +55,8 @@ public static class ProxyCleanupPolicy
                 foreach (string key in InterfaceKeys)
                     if (Rows(current, key).Any(n => (int?)n["InterfaceIndex"] == ownIndex)) blockers.Add("TUN_OWN_INDEX_REMAINS_" + key.ToUpperInvariant());
                 // Account for every mutation-capable network category, not just disappearance of the adapter name.
-                teredo = TeredoTransitionPolicy.Recognize(baseline, during, ownIndex.Value);
+                teredo = TeredoTransitionPolicy.Recognize(baseline, during, ownIndex.Value,
+                    selectedAppIpv6Protected: ipv4Only && selectedAppIpv6ProtectedAtStartup);
                 audit = ProxyNetworkIsolation.EvaluateNonOwned(baseline, during, ownIndex.Value, teredo);
                 isolated = audit.All(p => p.Passed);
                 var identity = (during["NativeInterfaces"] as JsonArray)?.OfType<JsonObject>().Where(n => (int?)n["InterfaceIndex"] == ownIndex).ToArray() ?? [];

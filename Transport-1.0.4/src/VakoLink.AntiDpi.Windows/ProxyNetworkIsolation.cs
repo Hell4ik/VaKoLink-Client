@@ -47,11 +47,12 @@ public static class ProxyNetworkIsolation
             new JsonArray(a.Where(n => !EmptyPlaceholder(n)).Select(n => n!.DeepClone()).ToArray()));
     }
 
-    public static NetworkIsolationCheck Evaluate(JsonObject baseline, JsonObject active, int own, string proxyHost, int snapshot, long elapsedMs)
+    public static NetworkIsolationCheck Evaluate(JsonObject baseline, JsonObject active, int own, string proxyHost,
+        int snapshot, long elapsedMs, bool selectedAppIpv6Protected = false)
     {
         var predicates = new List<NetworkIsolationPredicate>();
         var rejections = new List<TeredoRejection>();
-        var teredo = TeredoTransitionPolicy.Recognize(baseline, active, own, rejections);
+        var teredo = TeredoTransitionPolicy.Recognize(baseline, active, own, rejections, selectedAppIpv6Protected);
         bool newIndex = new[] { "Adapters", "Routes", "Addresses", "Interfaces", "DNS" }
             .All(k => !baseline[k]!.AsArray().Any(n => (int?)n?["InterfaceIndex"] == own));
         predicates.Add(new("OWN_INTERFACE_INDEX_NEW", newIndex, newIndex ? "PASSED" : "INTERFACE_INDEX_ALREADY_PRESENT", []));
@@ -61,6 +62,8 @@ public static class ProxyNetworkIsolation
         predicates.AddRange(EvaluateNonOwned(baseline, active, own, teredo));
         if (rejections.Any(rejection => rejection.ReasonCode == "TEREDO_DEFAULT_IDENTITY_UNCONFIRMED"))
             predicates.Add(new("TEREDO_DEFAULT_IDENTITY_CONFIRMED", false, "TEREDO_DEFAULT_IDENTITY_UNCONFIRMED", []));
+        if (rejections.Any(rejection => rejection.ReasonCode.StartsWith("TEREDO_ACTIVATION_", StringComparison.Ordinal)))
+            predicates.Add(new("TEREDO_ACTIVATION_CONFIRMED", false, "TEREDO_ACTIVATION_UNCONFIRMED", []));
         string? failure = predicates.FirstOrDefault(p => !p.Passed)?.Id switch
         {
             null => null,
@@ -72,6 +75,7 @@ public static class ProxyNetworkIsolation
             "NON_TUN_ADDRESSES_UNCHANGED" => "TUN_NON_TUN_ADDRESS_CHANGED",
             "NON_TUN_ROUTES_UNCHANGED" => "TUN_NON_TUN_ROUTE_CHANGED",
             "TEREDO_DEFAULT_IDENTITY_CONFIRMED" => "TUN_TEREDO_DEFAULT_IDENTITY_UNCONFIRMED",
+            "TEREDO_ACTIVATION_CONFIRMED" => "TUN_TEREDO_ACTIVATION_UNCONFIRMED",
             "SYSTEM_PROXY_UNCHANGED" => "TUN_SYSTEM_PROXY_CHANGED",
             "FIREWALL_PROFILES_UNCHANGED" => "TUN_FIREWALL_PROFILES_CHANGED",
             _ => "TUN_ROUTING_DNS_ISOLATION_FAILED"
@@ -119,7 +123,7 @@ public static class ProxyNetworkIsolation
     public static bool CanRecheck(NetworkIsolationCheck check) => !check.Passed && check.Snapshot < MaximumStartupSnapshots
         && check.Predicates.Where(p => !p.Passed).All(p => p.Id is "NON_TUN_DNS_UNCHANGED" or "NON_TUN_IP_INTERFACES_UNCHANGED"
             or "NON_TUN_ADAPTERS_UNCHANGED" or "NON_TUN_ADDRESSES_UNCHANGED" or "NON_TUN_ROUTES_UNCHANGED"
-            or "TEREDO_DEFAULT_IDENTITY_CONFIRMED");
+            or "TEREDO_DEFAULT_IDENTITY_CONFIRMED" or "TEREDO_ACTIVATION_CONFIRMED");
 
     public static IReadOnlyList<NetworkCategoryDifference> DescribeChanges(JsonObject before, JsonObject after)
         => new[] { "Adapters", "Routes", "Addresses", "Interfaces", "DNS", "Firewall", "Proxy" }.Select(key =>

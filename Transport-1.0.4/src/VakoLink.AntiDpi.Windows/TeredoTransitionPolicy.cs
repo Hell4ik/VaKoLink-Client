@@ -15,12 +15,12 @@ public static class TeredoTransitionPolicy
     private static readonly string[] Keys = ["Adapters", "Interfaces", "DNS", "Addresses", "Routes"];
     private static JsonObject[] Rows(JsonObject s, string key, int index) => s[key] is JsonArray a
         ? a.OfType<JsonObject>().Where(n => (int?)n["InterfaceIndex"] == index).ToArray() : [];
-    private static JsonObject? Identity(JsonObject s, int index)
+    private static JsonObject? Identity(JsonObject s, int index, int tunnelType = 14)
     {
         var rows = Rows(s, "NativeInterfaces", index);
         if (rows.Length != 1) return null;
         var n = rows[0];
-        return (int?)n["Type"] == 131 && (int?)n["TunnelType"] == 14 && (bool?)n["Hardware"] == false
+        return (int?)n["Type"] == 131 && (int?)n["TunnelType"] == tunnelType && (bool?)n["Hardware"] == false
             && Guid.TryParse((string?)n["Guid"], out var guid) && guid != Guid.Empty ? n : null;
     }
     private static bool SameIdentity(JsonObject b, JsonObject a) => (string?)b["Guid"] == (string?)a["Guid"];
@@ -30,19 +30,43 @@ public static class TeredoTransitionPolicy
             && index != (int?)snapshot["Physical"]?["Index"] && Identity(snapshot, index) is not null
             && Rows(snapshot, "Routes", index).Any(IsTeredoDefault));
 
+    public static bool RequiresSelectedAppIpv6Guard(JsonObject snapshot) => HasDefaultRoute(snapshot)
+        || (snapshot["Adapters"] as JsonArray ?? []).OfType<JsonObject>().Any(adapter =>
+            (int?)adapter["InterfaceIndex"] is > 0 and int index && index != (int?)snapshot["Physical"]?["Index"]
+            && DormantInterface(snapshot, index) is not null);
+
+    private static JsonObject? DormantInterface(JsonObject snapshot, int index) =>
+        Identity(snapshot, index, 0) is { } native && (int?)native["Mtu"] is > 0
+        && (int?)native["AdminStatus"] is 1 or 2 && (int?)native["OperStatus"] is 1 or 2 or 5 or 6
+        && Rows(snapshot, "Adapters", index) is [{ } adapter] && (bool?)adapter["HardwareInterface"] == false
+        && Rows(snapshot, "Interfaces", index).Length == 0 && Rows(snapshot, "Addresses", index).Length == 0
+        && Rows(snapshot, "Routes", index).Length == 0 && AutomaticState(snapshot, index) ? native : null;
+
     private static bool IsTeredoDefault(JsonObject route) => route.Count == 5 && (int?)route["AddressFamily"] == 23
         && (string?)route["DestinationPrefix"] == "::/0" && (string?)route["NextHop"] == "::"
         && (int?)route["RouteMetric"] == 256;
 
     public static IReadOnlyList<TeredoTransition> Recognize(JsonObject before, JsonObject during, int own,
-        ICollection<TeredoRejection>? rejections = null)
+        ICollection<TeredoRejection>? rejections = null, bool selectedAppIpv6Protected = false)
     {
         var result = new List<TeredoTransition>();
         foreach (var adapter in (before["Adapters"] as JsonArray ?? []).OfType<JsonObject>())
         {
             int index = (int?)adapter["InterfaceIndex"] ?? -1;
-            if (index <= 0 || index == own || index == (int?)before["Physical"]?["Index"] || index == (int?)during["Physical"]?["Index"]
-                || Identity(before, index) is not { } b) continue;
+            if (index <= 0 || index == own || index == (int?)before["Physical"]?["Index"] || index == (int?)during["Physical"]?["Index"])
+                continue;
+            if (Identity(before, index) is not { } b)
+            {
+                if (DormantInterface(before, index) is { } dormant && Identity(during, index) is { } active)
+                {
+                    var rejection = ActivationRejection(before, during, index, dormant, active, selectedAppIpv6Protected);
+                    if (rejection is null)
+                        result.Add(new(index, AionTunPlan.Hash((string)dormant["Guid"]!), "VERIFIED_TEREDO_ACTIVATION", 0, 0, 0, 0));
+                    else
+                        rejections?.Add(rejection);
+                }
+                continue;
+            }
             var rotationObserved = !SameRows(Rows(before, "Addresses", index), Rows(during, "Addresses", index))
                 || !SameRows(Rows(before, "Routes", index), Rows(during, "Routes", index));
             var hasDefault = Rows(before, "Routes", index).Any(IsTeredoDefault);
@@ -88,6 +112,49 @@ public static class TeredoTransitionPolicy
                 Removed("Interfaces"), Removed("DNS"), Removed("Addresses"), Removed("Routes")));
         }
         return result;
+    }
+
+    private static TeredoRejection? ActivationRejection(JsonObject before, JsonObject during, int index,
+        JsonObject dormant, JsonObject active, bool selectedAppIpv6Protected)
+    {
+        if (!selectedAppIpv6Protected)
+            return new(index, "TEREDO_ACTIVATION_IPV6_GUARD_REQUIRED", ["TunnelType"]);
+        var nativeFields = NativeDifferences(dormant, active).Where(field => field is not ("TunnelType" or "OperStatus")).ToArray();
+        if (nativeFields.Length != 0 || (int?)active["OperStatus"] is not (1 or 2 or 5 or 6))
+            return new(index, "TEREDO_ACTIVATION_NATIVE_ROW_CHANGED",
+                nativeFields.Length != 0 ? nativeFields : ["OperStatus"]);
+
+        var oldAdapter = Rows(before, "Adapters", index)[0].DeepClone().AsObject();
+        var newAdapters = Rows(during, "Adapters", index);
+        if (newAdapters.Length != 1
+            || (string?)oldAdapter["Status"] is not ("Up" or "Disabled" or "Disconnected")
+            || (string?)newAdapters[0]["Status"] is not ("Up" or "Disabled" or "Disconnected"))
+            return new(index, "TEREDO_ACTIVATION_ADAPTER_CHANGED", ["Adapters.Status"]);
+        oldAdapter["Status"] = newAdapters[0]["Status"]?.DeepClone();
+        if (!ProxyNetworkIsolation.Equivalent(oldAdapter, newAdapters[0]))
+            return new(index, "TEREDO_ACTIVATION_ADAPTER_CHANGED", ["Adapters"]);
+
+        var addresses = Rows(during, "Addresses", index);
+        var routes = Rows(during, "Routes", index);
+        if (!ProxyNetworkIsolation.EquivalentDnsServers(AsArray(Rows(before, "DNS", index)), AsArray(Rows(during, "DNS", index))))
+            return new(index, "TEREDO_ACTIVATION_DNS_CHANGED", ["DNS.ServerAddresses"]);
+        if (routes.Any(IsTeredoDefault))
+            return new(index, "TEREDO_ACTIVATION_DEFAULT_ADDED", ["Routes.Default"]);
+        if (!AutomaticState(during, index) || Rows(during, "Interfaces", index).Length != 1)
+            return new(index, "TEREDO_ACTIVATION_ROWS_UNCONFIRMED", ["Interfaces", "DNS", "Addresses", "Routes"]);
+
+        var linkOnly = addresses.Length == 1 && (int?)addresses[0]["PrefixOrigin"] == 2;
+        if (!linkOnly && !AutomaticAddressPair(addresses))
+            return new(index, "TEREDO_ACTIVATION_ADDRESSES_UNCONFIRMED", ["Addresses"]);
+        var hosts = AddressHostRoutes(addresses, routes);
+        string[] prefixes = linkOnly ? ["fe80::/64", "ff00::/8"] : ["2001::/32", "fe80::/64", "ff00::/8"];
+        var otherPrefixes = hosts is null ? [] : routes.Except(hosts).Select(route =>
+        {
+            var prefix = ((string)route["DestinationPrefix"]!).Split('/');
+            return IPAddress.Parse(prefix[0]) + "/" + prefix[1];
+        }).ToArray();
+        return hosts is not null && otherPrefixes.Order(StringComparer.Ordinal).SequenceEqual(prefixes)
+            ? null : new(index, "TEREDO_ACTIVATION_ROUTES_UNCONFIRMED", ["Routes"]);
     }
 
     private static IReadOnlyList<string> NativeDifferences(JsonObject before, JsonObject? after)
@@ -180,7 +247,8 @@ public static class TeredoTransitionPolicy
     public static bool Restored(JsonObject baseline, JsonObject current, TeredoTransition transition)
     {
         int index = transition.InterfaceIndex;
-        return Identity(baseline, index) is { } b && Identity(current, index) is { } a && SameIdentity(b, a)
+        int tunnelType = transition.ReasonCode == "VERIFIED_TEREDO_ACTIVATION" ? 0 : 14;
+        return Identity(baseline, index, tunnelType) is { } b && Identity(current, index, tunnelType) is { } a && SameIdentity(b, a)
             && AionTunPlan.Hash((string)b["Guid"]!) == transition.IdentitySha256
             && ProxyNetworkIsolation.Equivalent(b, a)
             && Keys.All(key => ProxyNetworkIsolation.Equivalent(new JsonArray(Rows(baseline, key, index).Select(n => n.DeepClone()).ToArray()),

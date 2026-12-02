@@ -250,7 +250,7 @@ internal sealed class VaKoLinkTransport(Func<Task<ITransportSession>> prepare, F
         { } value when value.StartsWith("TUN_IPV6_GUARD_", StringComparison.Ordinal) =>
             "Windows не смогла ограничить прямой IPv6-трафик выбранных приложений. Сохраните отчёт в «Диагностике».",
         "TUN_NON_TUN_DNS_CHANGED" or "TUN_NON_TUN_INTERFACE_CHANGED" or "TUN_NON_TUN_ADAPTER_CHANGED" or
-        "TUN_NON_TUN_ROUTE_CHANGED" or "TUN_BASELINE_NOT_SETTLED" =>
+        "TUN_NON_TUN_ROUTE_CHANGED" or "TUN_BASELINE_NOT_SETTLED" or "TUN_TEREDO_ACTIVATION_UNCONFIRMED" =>
             "Сетевые настройки изменились во время запуска Transport. Дождитесь стабилизации сети и попробуйте снова.",
         "PROXY_UDP_ASSOCIATE_REJECTED" or "PROXY_UDP_RESPONSE_INVALID" or "PROXY_UDP_RESPONSE_TIMEOUT" or
         "DISCORD_UDP_CHAIN_NOT_VERIFIED" => "Маршрутизация не смогла подтвердить передачу UDP через прокси.",

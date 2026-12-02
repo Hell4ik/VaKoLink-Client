@@ -48,6 +48,7 @@ public sealed class ProxyTunSession : IAsyncDisposable
     private readonly IReadOnlyList<SelectedTransportImage> _selectedImages;
     private readonly HashSet<string> _selectedPaths;
     private ApplicationIpv6Guard? _ipv6Guard;
+    private bool _ipv6GuardInstalledAtStartup;
     private readonly List<FileStream> _selectedLocks = [];
     private readonly List<FileStream> _discordLocks = []; private int _discordProbePort; private MediaTimeline? _media;
     private Task? _discordProbeTask; private DateTimeOffset _lastDiscordProbe, _lastMedia, _lastIdentity;
@@ -183,7 +184,7 @@ public sealed class ProxyTunSession : IAsyncDisposable
                 }
             }
             bool ipv4Only = _selectedPaths.Count > 0 && _main is null && _discord.Count == 0
-                && TeredoTransitionPolicy.HasDefaultRoute(_baseline);
+                && TeredoTransitionPolicy.RequiresSelectedAppIpv6Guard(_baseline);
             var config = ProxyTunPlan.Build(_localProxy, _main?.ExecutablePath, physical, loopback, ProxyTunPlan.ChooseAddress(_baseline),
                 _apiPort, _apiSecret, _probePort, ipv4Only ? "" : ProxyTunPlan.ChooseIpv6Address(_baseline),
                 _discord, _discordProbePort, _selectedPaths.ToArray(), ipv4Only);
@@ -196,6 +197,7 @@ public sealed class ProxyTunSession : IAsyncDisposable
             if (ipv4Only)
             {
                 _ipv6Guard = new ApplicationIpv6Guard(_selectedPaths);
+                _ipv6GuardInstalledAtStartup = true;
                 Event("ApplicationIpv6GuardActive");
             }
             if (_observe && Observer is not null) await Observer.StartAsync(_engine, CancellationToken.None);
@@ -228,7 +230,8 @@ public sealed class ProxyTunSession : IAsyncDisposable
                 if (!ownRoutes.Any(r => PrefixMatches("1.1.1.1", (string?)r?["DestinationPrefix"]))
                     || (!ipv4Only && !ownRoutes.Any(r => PrefixMatches("2606:4700::1111", (string?)r?["DestinationPrefix"]))))
                     throw new IOException("TUN_ROUTES_NOT_OBSERVED");
-                var check = ProxyNetworkIsolation.Evaluate(_baseline, active, ownIndex, _localProxy.Host, snapshot, _lifecycleClock.ElapsedMilliseconds);
+                var check = ProxyNetworkIsolation.Evaluate(_baseline, active, ownIndex, _localProxy.Host, snapshot,
+                    _lifecycleClock.ElapsedMilliseconds, selectedAppIpv6Protected: _ipv6Guard is not null);
                 lock (_gate) _isolation.Add(check);
                 _excluded = check.Predicates.Single(p => p.Id == "LOCAL_PROXY_ROUTE_EXCLUDED").Passed;
                 _proxy = check.Predicates.Single(p => p.Id == "SYSTEM_PROXY_UNCHANGED").Passed;
@@ -442,7 +445,8 @@ public sealed class ProxyTunSession : IAsyncDisposable
                 for (int i = 0; i < 3; i++)
                 {
                     after = await SnapshotAsync(_networkScript); _comparison = Compare(_baseline, after);
-                    _cleanupAssessment = _plan is null ? null : ProxyCleanupPolicy.Assess(_baseline, _during, after, _plan);
+                    _cleanupAssessment = _plan is null ? null : ProxyCleanupPolicy.Assess(_baseline, _during, after, _plan,
+                        selectedAppIpv6ProtectedAtStartup: _ipv6GuardInstalledAtStartup);
                     if (_cleanupAssessment is not null) lock (_gate)
                     {
                         if (_cleanupChecks.Count >= 32) _cleanupChecks.RemoveAt(0);
@@ -457,7 +461,8 @@ public sealed class ProxyTunSession : IAsyncDisposable
                     if (_cleanupAssessment?.SafeToReleaseJournal == true) break; await Task.Delay(800);
                 }
                 if (_operation is not null && after is not null) TunPrivateStore.WriteProtected(Path.Combine(_operation, "after.dpapi"), after.ToJsonString());
-                _cleanupAssessment = _plan is null ? null : ProxyCleanupPolicy.Assess(_baseline, _during, after!, _plan);
+                _cleanupAssessment = _plan is null ? null : ProxyCleanupPolicy.Assess(_baseline, _during, after!, _plan,
+                    selectedAppIpv6ProtectedAtStartup: _ipv6GuardInstalledAtStartup);
                 _clean = (!_created || _exited) && _secretDeleted && (!_created || _cleanupAssessment?.SafeToReleaseJournal == true) && observerClean
                     && (_poller is null || _poller.IsCompleted) && (_discordProbeTask is null || _discordProbeTask.IsCompleted);
             }

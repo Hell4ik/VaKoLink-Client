@@ -54,6 +54,62 @@ Run("TEREDO_NATIVE_TYPE_LOST_WHILE_TABLES_STILL_PRESENT", () =>
     Require(!check.Passed && ProxyNetworkIsolation.CanRecheck(check), Describe([check]));
     Require(Check(before, WithOwnedAdapter(before), 2).Passed, "restored native type");
 });
+Run("DORMANT_TEREDO_ACTIVATION_0_14", () =>
+{
+    var dormant = DormantTeredo(before);
+    var active = ActivatedTeredo(rotated);
+    active["Adapters"]![0]!["Status"] = "Up";
+    var linkOnly = (JsonObject)active.DeepClone();
+    linkOnly["Addresses"]!.AsArray().RemoveAt(0);
+    linkOnly["Routes"]!.AsArray().RemoveAt(2);
+    linkOnly["Routes"]!.AsArray().RemoveAt(0);
+    Require(TeredoTransitionPolicy.RequiresSelectedAppIpv6Guard(dormant), "startup must arm IPv6 guard");
+    var checks = new[] { Check(dormant, linkOnly, 1, true), Check(dormant, active, 2, true), Check(dormant, active, 3, true) };
+    Require(checks.All(c => c.Passed && c.TeredoTransitions is [{ ReasonCode: "VERIFIED_TEREDO_ACTIVATION" }]), Describe(checks));
+    var cleanup = ProxyCleanupPolicy.Assess(dormant, active, dormant, plan, selectedAppIpv6ProtectedAtStartup: true);
+    Require(cleanup.SafeToReleaseJournal && cleanup.OwnFootprintAbsent && cleanup.StartIsolationVerified
+        && cleanup.TeredoRestorationConfirmed == true, "cleaned only owned state");
+    Require(Check(dormant, active, 3, true).Passed, "restart");
+});
+Run("DORMANT_TEREDO_SAFETY_CONTROLS", () =>
+{
+    var dormant = DormantTeredo(before);
+    var active = ActivatedTeredo(rotated);
+    var unprotected = Check(dormant, active);
+    Require(!unprotected.Passed && unprotected.TeredoRejections is [{ ReasonCode: "TEREDO_ACTIVATION_IPV6_GUARD_REQUIRED" }],
+        "unprotected activation must fail");
+    var mixed = WithOwnedAdapter(dormant);
+    mixed["NativeInterfaces"]![0]!["TunnelType"] = 14;
+    var incomplete = Check(dormant, mixed, 1, true);
+    Require(incomplete.FailureCode == "TUN_TEREDO_ACTIVATION_UNCONFIRMED"
+        && ProxyNetworkIsolation.CanRecheck(incomplete), "incomplete native activation must wait");
+
+    foreach (var (reason, edit) in new (string, Action<JsonObject>)[]
+    {
+        ("TEREDO_ACTIVATION_NATIVE_ROW_CHANGED", s => s["NativeInterfaces"]![0]!["Guid"] = "00000000-0000-0000-0000-000000000002"),
+        ("TEREDO_ACTIVATION_NATIVE_ROW_CHANGED", s => s["NativeInterfaces"]![0]!["Mtu"] = 1500),
+        ("TEREDO_ACTIVATION_DNS_CHANGED", s => s["DNS"]![0]!["ServerAddresses"] = new JsonArray("2001:db8::53")),
+        ("TEREDO_ACTIVATION_DEFAULT_ADDED", s => s["Routes"]!.AsArray().Add(Route(Teredo, 23, "::/0", "::", 256))),
+        ("TEREDO_ACTIVATION_ROUTES_UNCONFIRMED", s => s["Routes"]![2]!["DestinationPrefix"] = "2001:0:bbbb::2/128"),
+        ("TEREDO_ACTIVATION_ROUTES_UNCONFIRMED", s => s["Routes"]!.AsArray().Add(Route(Teredo, 23, "fe80::/64", "::", 256))),
+        ("TEREDO_ACTIVATION_ROWS_UNCONFIRMED", s => s["Routes"]!.AsArray().Add(Route(Teredo, 23, "2001:db8::/32", "::", 256))),
+        ("TEREDO_ACTIVATION_ADAPTER_CHANGED", s => s["Adapters"]![0]!["Name"] = "Different interface")
+    })
+    {
+        var changed = (JsonObject)active.DeepClone();
+        edit(changed);
+        var check = Check(dormant, changed, 3, true);
+        Require(!check.Passed && check.TeredoRejections?.Any(r => r.ReasonCode == reason) == true, reason);
+    }
+
+    var changedMain = (JsonObject)active.DeepClone();
+    changedMain["Routes"]!.AsArray().Single(row => (int?)row!["InterfaceIndex"] == 5)!["NextHop"] = "192.0.2.2";
+    Require(Check(dormant, changedMain, 3, true).FailureCode == "TUN_NON_TUN_ROUTE_CHANGED", "physical gateway");
+    var ordinary = (JsonObject)dormant.DeepClone();
+    ordinary["NativeInterfaces"]![0]!["Type"] = 6;
+    Require(!TeredoTransitionPolicy.RequiresSelectedAppIpv6Guard(ordinary), "ordinary adapter not eligible");
+    Require(!Check(ordinary, active, 3, true).Passed, "ordinary adapter not ignored");
+});
 Run("PHYSICAL_IP_GATEWAY_DNS_AND_INTERFACE_CHANGES", () =>
 {
     foreach (var (category, field, value, reason) in new (string, string, JsonNode, string)[]
@@ -158,8 +214,24 @@ static void Require(bool condition, string detail)
 }
 static string Describe(IEnumerable<NetworkIsolationCheck> checks) => string.Join(", ",
     checks.Select(c => $"{c.Snapshot}:{c.FailureCode ?? "PASS"}"));
-static NetworkIsolationCheck Check(JsonObject baseline, JsonObject active, int number = 3) =>
-    ProxyNetworkIsolation.Evaluate(baseline, active, Own, "127.0.0.1", number, 500 * number);
+static NetworkIsolationCheck Check(JsonObject baseline, JsonObject active, int number = 3, bool ipv6Protected = false) =>
+    ProxyNetworkIsolation.Evaluate(baseline, active, Own, "127.0.0.1", number, 500 * number, ipv6Protected);
+static JsonObject DormantTeredo(JsonObject original)
+{
+    var dormant = (JsonObject)original.DeepClone();
+    dormant["NativeInterfaces"]![0]!["TunnelType"] = 0;
+    dormant["NativeInterfaces"]![0]!["OperStatus"] = 2;
+    dormant["Adapters"]![0]!["Status"] = "Disconnected";
+    foreach (var category in new[] { "Addresses", "Routes", "Interfaces" })
+        RemoveInterfaceRows(dormant, category, Teredo);
+    return dormant;
+}
+static JsonObject ActivatedTeredo(JsonObject original)
+{
+    var active = WithOwnedAdapter(original);
+    active["Routes"]!.AsArray().RemoveAt(0);
+    return active;
+}
 static void RemoveInterfaceRows(JsonObject snapshot, string category, int index)
 {
     var array = snapshot[category]!.AsArray();
