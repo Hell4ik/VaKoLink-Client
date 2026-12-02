@@ -199,14 +199,26 @@ public static class TeredoTransitionPolicy
         var hosts = new List<JsonObject>(addresses.Length);
         foreach (var address in addresses)
         {
+            var index = (int)address["InterfaceIndex"]!;
             var ip = IPAddress.Parse((string)address["IPAddress"]!);
-            var matches = routes.Where(route => OnLinkRoute(route)
+            var matches = routes.Where(route => (int?)route["InterfaceIndex"] == index && OnLinkRoute(route)
                 && (string?)route["DestinationPrefix"] is { } prefix && prefix.EndsWith("/128", StringComparison.Ordinal)
-                && IPAddress.TryParse(prefix[..^4], out var routeAddress) && routeAddress.Equals(ip)).ToArray();
+                && IPAddress.TryParse(prefix[..^4], out var routeAddress) && HostAddressMatches(ip, routeAddress, index)).ToArray();
             if (matches.Length != 1) return null;
             hosts.Add(matches[0]);
         }
         return hosts.ToArray();
+    }
+
+    private static bool HostAddressMatches(IPAddress address, IPAddress routeAddress, int index)
+    {
+        if (!address.IsIPv6LinkLocal || !routeAddress.IsIPv6LinkLocal)
+            return address.Equals(routeAddress);
+
+        // Windows can expose the zone on the address and omit it on the matching route.
+        return (address.ScopeId == 0 || address.ScopeId == index)
+            && (routeAddress.ScopeId == 0 || routeAddress.ScopeId == index)
+            && address.GetAddressBytes().AsSpan().SequenceEqual(routeAddress.GetAddressBytes());
     }
 
     private static bool SameRows(IEnumerable<JsonObject> before, IEnumerable<JsonObject> after) =>

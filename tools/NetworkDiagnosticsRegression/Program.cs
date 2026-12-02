@@ -27,6 +27,35 @@ Run("ROUTED_ROTATION_WITH_STABLE_FIELDS", () =>
     Require(checks.All(result => result.Passed), Describe(checks));
     Require(checks[1].TeredoTransitions is [{ ReasonCode: "VERIFIED_TEREDO_ADDRESS_ROTATION" }], "recognition");
 });
+Run("ROUTED_ROTATION_WITH_SCOPED_LINK_LOCAL_ADDRESS", () =>
+{
+    var scopedBefore = WithScopedLinkLocalAddress(before);
+    var scopedAfter = WithScopedLinkLocalAddress(rotated);
+    var checks = new[] { Check(scopedBefore, WithOwnedAdapter(scopedBefore), 1),
+        Check(scopedBefore, WithOwnedAdapter(scopedAfter), 2), Check(scopedBefore, WithOwnedAdapter(scopedAfter), 3) };
+    Require(checks.All(result => result.Passed), Describe(checks));
+    Require(checks[1].TeredoTransitions is [{ ReasonCode: "VERIFIED_TEREDO_ADDRESS_ROTATION" }], "recognition");
+});
+Run("LINK_LOCAL_SCOPE_MATCH_SAFETY_CONTROLS", () =>
+{
+    var scopedBefore = WithScopedLinkLocalAddress(before);
+    var active = WithOwnedAdapter(WithScopedLinkLocalAddress(rotated));
+    var conflictingScope = (JsonObject)active.DeepClone();
+    conflictingScope["Routes"]![4]!["DestinationPrefix"] = "fe80::456%22/128";
+    Require(!Check(scopedBefore, conflictingScope).Passed, "a different explicit interface scope must fail");
+
+    var duplicate = (JsonObject)active.DeepClone();
+    duplicate["Routes"]!.AsArray().Add(Route(Teredo, 23, "fe80::456%13/128", "::", 256));
+    Require(!Check(scopedBefore, duplicate).Passed, "two representations of the same /128 must not count as one");
+
+    var otherInterface = (JsonObject)active.DeepClone();
+    otherInterface["Routes"]![4]!["InterfaceIndex"] = 22;
+    Require(!Check(scopedBefore, otherInterface).Passed, "address and /128 must belong to the same interface");
+
+    var noDefault = (JsonObject)active.DeepClone();
+    noDefault["Routes"]!.AsArray().RemoveAt(0);
+    Require(!Check(scopedBefore, noDefault).Passed, "default route holds");
+});
 Run("ROUTED_ROTATION_WITH_EMPTY_DNS_ROW_DRIFT", () =>
 {
     // Controlled variant: the historical report does not include the full DNS rows or native projection.
@@ -231,6 +260,14 @@ static JsonObject ActivatedTeredo(JsonObject original)
     var active = WithOwnedAdapter(original);
     active["Routes"]!.AsArray().RemoveAt(0);
     return active;
+}
+static JsonObject WithScopedLinkLocalAddress(JsonObject original)
+{
+    var snapshot = (JsonObject)original.DeepClone();
+    var row = snapshot["Addresses"]!.AsArray().Single(row =>
+        (int?)row!["InterfaceIndex"] == Teredo && (int?)row["PrefixOrigin"] == 2)!;
+    row["IPAddress"] = (string)row["IPAddress"]! + "%" + Teredo;
+    return snapshot;
 }
 static void RemoveInterfaceRows(JsonObject snapshot, string category, int index)
 {
