@@ -578,11 +578,10 @@ public partial class ProfilesViewModel : MyReactiveObject
         {
             return;
         }
-        if (OperatingSystem.IsWindows() && reload &&
-            AppManager.Instance.ConnectionModes is { IsConnected: true } connection)
+        var connection = OperatingSystem.IsWindows() ? AppManager.Instance.ConnectionModes : null;
+        if (connection is { CanChangeTarget: false })
         {
-            await connection.SwitchNodeAsync(indexId);
-            await RefreshServers();
+            NoticeManager.Instance.Enqueue("Отключите VPN, чтобы сменить ноду.");
             return;
         }
         if (indexId == _config.IndexId)
@@ -596,6 +595,10 @@ public partial class ProfilesViewModel : MyReactiveObject
             return;
         }
 
+        if (connection is { CanChangeTarget: false })
+        {
+            return;
+        }
         if (await ConfigHandler.SetDefaultServerIndex(_config, indexId) == 0)
         {
             await RefreshServers();

@@ -289,7 +289,9 @@ public partial class MainWindow
         {
             modeProxy.IsChecked = !connection.UseTun;
             modeTun.IsChecked = connection.UseTun;
-            modeProxy.IsEnabled = modeTun.IsEnabled = connection.Ready && !connection.Busy;
+            modeProxy.IsEnabled = modeTun.IsEnabled = connection.CanChangeTarget;
+            modeProxy.ToolTip = modeTun.ToolTip = connection.NeedsDisconnect
+                ? "Отключите VPN, чтобы сменить режим." : null;
             connectionButton.Content = connection.NeedsDisconnect && !connection.IsConnecting ? "Отключить" : "Подключить";
             connectionStatus.Text = connection.IsSwitchingNode ? "Переподключение…" : connection.Status;
             nodeList.Tag = Tuple.Create(
@@ -326,17 +328,6 @@ public partial class MainWindow
                 MainSnackbar.MessageQueue?.Enqueue("Не удалось сохранить список приложений.");
             }
             RenderTransport();
-        };
-        nodeList.MouseDoubleClick += async (_, e) =>
-        {
-            if (e.ChangedButton == MouseButton.Left && connection is { IsConnected: true, Busy: false } && !transport.Busy &&
-                e.OriginalSource is DependencyObject origin &&
-                ItemsControl.ContainerFromElement(nodeList, origin) is ListBoxItem { Content: ProfileItemModel node } &&
-                node.IndexId != connection.ConnectedNodeId)
-            {
-                e.Handled = true;
-                await connection.SwitchNodeAsync(node.IndexId);
-            }
         };
         RenderConnection();
     }

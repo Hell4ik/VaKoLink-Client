@@ -200,8 +200,8 @@
                                     </DockPanel>
                                     <Border Padding="3" Height="42" CornerRadius="9" Background="{DynamicResource PultModeTrack}">
                                         <UniformGrid Rows="1" Columns="2">
-                                            <RadioButton x:Name="modeProxy" Style="{StaticResource PultMode}" GroupName="VaKoLinkMode" Content="Proxy" />
-                                            <RadioButton x:Name="modeTun" Style="{StaticResource PultMode}" GroupName="VaKoLinkMode" Content="TUN" />
+                                            <RadioButton x:Name="modeProxy" Style="{StaticResource PultMode}" GroupName="VaKoLinkMode" Content="Proxy" ToolTipService.ShowOnDisabled="True" />
+                                            <RadioButton x:Name="modeTun" Style="{StaticResource PultMode}" GroupName="VaKoLinkMode" Content="TUN" ToolTipService.ShowOnDisabled="True" />
                                         </UniformGrid>
                                     </Border>
                                     <Button x:Name="connectionButton" Margin="0,10,0,0" Height="42" FontWeight="SemiBold"

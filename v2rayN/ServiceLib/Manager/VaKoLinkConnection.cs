@@ -40,6 +40,7 @@ public sealed class VaKoLinkConnection(Config config, bool launchedAtLogon = fal
     public Func<bool>? IsTransportRunning { get; set; }
     public Func<Task>? RestartTransport { get; set; }
     public bool NeedsDisconnect => _ownsCore || _proxy is not null;
+    public bool CanChangeTarget => Ready && !Busy && !_closing && !NeedsDisconnect;
     public string Status { get; private set; } = "Отключено";
 
     public async Task MarkReadyAsync()
@@ -102,16 +103,10 @@ public sealed class VaKoLinkConnection(Config config, bool launchedAtLogon = fal
 
     public Task SelectAsync(bool useTun) => TransitionAsync(async () =>
     {
-        if (UseTun == useTun)
+        if (NeedsDisconnect || UseTun == useTun)
         {
             return;
         }
-        var reconnect = _connected;
-        if (NeedsDisconnect)
-        {
-            await StopAsync(preserveSession: reconnect);
-        }
-
         var previous = UseTun;
         config.VaKoLinkUseTun = useTun;
         if (await ConfigHandler.SaveConfig(config) != 0)
@@ -120,11 +115,7 @@ public sealed class VaKoLinkConnection(Config config, bool launchedAtLogon = fal
             throw new IOException("Не удалось сохранить выбранный режим.");
         }
         Status = "Отключено";
-        if (reconnect)
-        {
-            await StartAsync();
-        }
-    });
+    }, wait: false);
 
     public Task ReloadAsync() => TransitionAsync(async () =>
     {
@@ -166,21 +157,6 @@ public sealed class VaKoLinkConnection(Config config, bool launchedAtLogon = fal
             _transition.Release();
         }
     }
-
-    public Task SwitchNodeAsync(string nodeId) => TransitionAsync(async () =>
-    {
-        if (_connectedProfile is not { } previous || nodeId == ConnectedNodeId)
-        {
-            return;
-        }
-        var profile = await AppManager.Instance.GetProfileItem(nodeId);
-        if (profile is null)
-        {
-            Status = "Выбранная нода больше недоступна. Выберите другую ноду.";
-            return;
-        }
-        await ReplaceConnectionAsync(profile, previous);
-    }, wait: false);
 
     private async Task ReplaceConnectionAsync(ProfileItem target, ProfileItem previous)
     {

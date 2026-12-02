@@ -18,7 +18,7 @@ public partial class MainWindow
                 ? ItemsControl.ContainerFromElement(nodeList, element) as ListBoxItem : null;
             var target = (e.CursorLeft < 0 ? nodeList.SelectedItem : row?.Content) as ProfileItemModel;
             if (_nodeCommandRunning || target is null || ViewModel?.ProfilesViewModel is not { } profiles ||
-                AppManager.Instance.ConnectionModes is not { Busy: false })
+                AppManager.Instance.ConnectionModes is not { Busy: false } connection)
             {
                 e.Handled = true;
                 return;
@@ -76,7 +76,9 @@ public partial class MainWindow
             menu.Items.Add(Command("Клонировать выбранное", profiles.CopyServerCmd));
             menu.Items.Add(Command("Удалить выбранное", profiles.RemoveServerCmd));
             menu.Items.Add(new Separator());
-            menu.Items.Add(Command("Выбрать ноду", profiles.SetDefaultServerCmd));
+            var chooseNode = Command("Выбрать ноду", profiles.SetDefaultServerCmd);
+            chooseNode.IsEnabled = connection.CanChangeTarget;
+            menu.Items.Add(chooseNode);
             AddGroup("Порядок", Command("В начало", profiles.MoveTopCmd), Command("Выше", profiles.MoveUpCmd),
                 Command("Ниже", profiles.MoveDownCmd), Command("В конец", profiles.MoveBottomCmd));
             var groups = profiles.SubItems.Where(group => !string.IsNullOrEmpty(group.Id))
